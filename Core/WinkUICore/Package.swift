@@ -18,6 +18,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../WinkCore"),
+        .package(path: "../WinkFoundation"),
         .package(path: "../../AXorcist"),
     ],
     targets: [
@@ -25,6 +26,7 @@ let package = Package(
             name: "WinkUICore",
             dependencies: [
                 .product(name: "WinkCore", package: "WinkCore"),
+                .product(name: "WinkFoundation", package: "WinkFoundation"),
                 .product(name: "AXorcist", package: "AXorcist"),
             ],
             swiftSettings: approachableConcurrencySettings),
