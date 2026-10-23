@@ -39,6 +39,7 @@ import WinkFoundation
 @MainActor
 public final class WindowManagementService: WindowManagementServiceProtocol,
     WindowMutationInventoryProviding,
+    WindowClosePresenceProviding,
     WindowManagementActionOutcomeProviding,
     WindowManagementActionResultProviding,
     WindowManagementFocusProofProviding
