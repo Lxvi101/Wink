@@ -136,6 +136,135 @@ struct CaptureDiagnosticWireCompatibilityTests {
             effectiveOps: [.inspectAccessibilityTree])
     }
 
+    @Test(
+        arguments: ["absent", "unknown", "capture", "target", "both"],
+        [29, WinkBridgeConstants.protocolVersion.minor])
+    func `target diagnostics are independently negotiated before signing`(offer: String, minor: Int) async throws {
+        let captureCapability = WinkBridgeClientCapability.screenCaptureKitOwnershipDiagnostics
+        let targetCapability = WinkBridgeClientCapability.desktopObservationTargetChangeDiagnostics
+        let offers: [String] = switch offer {
+        case "capture": [WinkBridgeClientCapability.screenCaptureKitOwnershipDiagnostics]
+        case "target": [WinkBridgeClientCapability.desktopObservationTargetChangeDiagnostics]
+        case "both": [captureCapability, targetCapability]
+        case "unknown": ["futureTargetDiagnostics"]
+        default: []
+        }
+        let offered = offer == "target" || offer == "both"
+        let fixture = try await Self.fixture(
+            offers: offers, version: .init(major: 1, minor: minor), targetChange: true)
+        let response = try await Self.signedResponse(fixture)
+        let envelope = try #require(Self.error(in: response.response))
+        #expect(envelope.desktopObservationTargetChangeDiagnostic == (offered ? Self.targetDiagnostic : nil))
+        #expect(envelope.code == .notFound)
+        #expect(envelope.kind == .windowNotFound)
+        #expect(envelope.details == #"targetChanged("fixture")"#)
+        #expect(envelope.message == "Desktop observation target changed during capture: fixture")
+        if !offered {
+            let bytes = try WinkBridgeOperationReceiptCoding.canonicalData(response.response)
+            let old = try JSONDecoder.winkBridgeDecoder().decode(OldResponse.self, from: bytes)
+            #expect(try WinkBridgeOperationReceiptCoding.canonicalData(old) == bytes)
+            #expect(try WinkBridgeOperationReceiptCoding.sha256(old) == response.receipt.payload.responseSHA256)
+        }
+        let rawData = await fixture.server.handleDecoded(
+            Self.request(priorMutation: false, projected: false), peer: fixture.session.peer)
+        let raw = try JSONDecoder.winkBridgeDecoder().decode(WinkBridgeResponse.self, from: rawData)
+        #expect(Self.error(in: raw)?.desktopObservationTargetChangeDiagnostic == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func `signed target diagnostics retain wrapped mutation failures`(offered: Bool) async throws {
+        let fixture = try await Self.fixture(
+            offers: offered ? [WinkBridgeClientCapability.desktopObservationTargetChangeDiagnostics] : [],
+            priorMutation: true,
+            targetChange: true)
+        let response = try await Self.signedResponse(fixture, priorMutation: true, projected: true)
+        let envelope = try #require(Self.error(in: response.response))
+        #expect(envelope.desktopObservationTargetChangeDiagnostic == (offered ? Self.targetDiagnostic : nil))
+        #expect(envelope.desktopActionFailure?.desktopObservationTargetChangeDiagnostic ==
+            (offered ? Self.targetDiagnostic : nil))
+        #expect(envelope.code == .internalError)
+        #expect(envelope.operationMayHaveCompleted)
+        #expect(envelope.message == "fixture mutation failure")
+        #expect(envelope.details?.contains("desktopObservationTargetChangeDiagnostic") == false)
+        if !offered {
+            let old = try JSONDecoder.winkBridgeDecoder().decode(
+                OldResponse.self, from: WinkBridgeOperationReceiptCoding.canonicalData(response.response))
+            #expect(try WinkBridgeOperationReceiptCoding.sha256(old) == response.receipt.payload.responseSHA256)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `target diagnostic projection covers nested browser action failures`(offered: Bool) {
+        let failure = DesktopActionFailure.preDispatchRefusal(reason: .targetUnavailable, message: "fixture")
+            .preservingDesktopObservationTargetChangeDiagnostic(Self.targetDiagnostic)
+        let envelope = WinkBridgeErrorEnvelope(code: .notFound, actionFailure: failure)
+        #expect(envelope.desktopActionFailure?.desktopObservationTargetChangeDiagnostic == Self.targetDiagnostic)
+        let response = WinkBridgeResponse.error(envelope)
+            .projectingDesktopObservationTargetChangeDiagnostics(offered: offered)
+        #expect(Self.error(in: response)?.desktopActionFailure?.desktopObservationTargetChangeDiagnostic ==
+            (offered ? Self.targetDiagnostic : nil))
+        let browser = WinkBridgeResponse.projectedAction(.init(
+            response: .browserToolResponse(.init(content: [], isError: true, meta: nil, actionFailure: failure)),
+            outcome: failure.outcome.projection))
+            .projectingDesktopObservationTargetChangeDiagnostics(offered: offered)
+        guard case let .projectedAction(projected) = browser,
+              case let .browserToolResponse(result) = projected.response
+        else {
+            Issue.record("Expected nested browser response")
+            return
+        }
+        #expect(result.actionFailure?
+            .desktopObservationTargetChangeDiagnostic == (offered ? Self.targetDiagnostic : nil))
+        #expect(envelope.removingScreenCaptureKitDiagnostic().desktopObservationTargetChangeDiagnostic ==
+            Self.targetDiagnostic)
+        #expect(failure.removingScreenCaptureKitDiagnostic().desktopObservationTargetChangeDiagnostic ==
+            Self.targetDiagnostic)
+    }
+
+    @Test
+    func `target capability versions and missing or future diagnostic fields`() throws {
+        for minor in [28, 29, WinkBridgeConstants.protocolVersion.minor] {
+            #expect(WinkBridgeClient.offeredCapabilities(for: .init(major: 1, minor: minor))
+                .contains(WinkBridgeClientCapability.desktopObservationTargetChangeDiagnostics) == (minor >= 29))
+        }
+        let old = Data(#"{"code":"notFound","message":"fixture"}"#.utf8)
+        #expect(try JSONDecoder.winkBridgeDecoder().decode(WinkBridgeErrorEnvelope.self, from: old)
+            .desktopObservationTargetChangeDiagnostic == nil)
+        let future = Data(#"""
+        {"code":"notFound","message":"fixture",
+         "desktopObservationTargetChangeDiagnostic":{"classification":"future","phase":"future",
+          "passive_recovery":{"attempted":false,"attempt_count":0,"final_status":"future"}}}
+        """#.utf8)
+        let diagnostic = try #require(JSONDecoder.winkBridgeDecoder()
+            .decode(WinkBridgeErrorEnvelope.self, from: future).desktopObservationTargetChangeDiagnostic)
+        #expect(diagnostic.classification == .unknown)
+        #expect(diagnostic.phase == .unknown)
+        #expect(diagnostic.passiveRecovery.finalStatus == .unknown)
+    }
+
+    @Test
+    func `receiptless target offers retain exact legacy bytes`() async throws {
+        let server = CaptureReadinessPublicationTests.server(
+            observation: TargetChangeObservation(diagnostic: Self.targetDiagnostic))
+        let peer = try OperationReceiptSessionFixture.currentPeer(codeSignatureHash: "synthetic-client")
+        _ = try await server.handleHandshake(
+            .init(
+                protocolVersion: .init(major: 1, minor: 28),
+                client: .init(bundleIdentifier: nil, teamIdentifier: nil, processIdentifier: getpid()),
+                clientCapabilities: [WinkBridgeClientCapability.desktopObservationTargetChangeDiagnostics]),
+            peer: peer,
+            permissions: Self.permissions)
+        let data = await server.handleDecoded(Self.request(priorMutation: false, projected: false), peer: peer)
+        let response = try JSONDecoder.winkBridgeDecoder().decode(WinkBridgeResponse.self, from: data)
+        #expect(Self.error(in: response)?.desktopObservationTargetChangeDiagnostic == nil)
+        let old = try JSONDecoder.winkBridgeDecoder().decode(OldResponse.self, from: data)
+        #expect(try WinkBridgeOperationReceiptCoding.canonicalData(old) ==
+            WinkBridgeOperationReceiptCoding.canonicalData(response))
+    }
+
+    private static let targetDiagnostic = DesktopObservationTargetChangeDiagnostic(
+        classification: .captureReceiptMismatch, phase: .afterCapture, passiveRecovery: .exhausted)
+
     private static func offers(_ offer: String) -> [String]? {
         switch offer {
         case "typed": [WinkBridgeClientCapability.screenCaptureKitOwnershipDiagnostics]
@@ -162,14 +291,17 @@ struct CaptureDiagnosticWireCompatibilityTests {
     private static func fixture(
         offers: [String]?,
         version: WinkBridgeProtocolVersion = WinkBridgeConstants.protocolVersion,
-        priorMutation: Bool = false) async throws -> Fixture
+        priorMutation: Bool = false,
+        targetChange: Bool = false) async throws -> Fixture
     {
         let socket = FileManager.default.temporaryDirectory.appendingPathComponent("wire-\(UUID().uuidString).sock")
         let authority = try WinkBridgeOperationReceiptAuthority(socketPath: socket.path)
         let peer = try OperationReceiptSessionFixture.currentPeer(
             codeSignatureHash: "synthetic-client")
-        let server = CaptureReadinessPublicationTests.server(
-            observation: LateBlockerObservation(diagnostic: Self.diagnostic, priorMutation: priorMutation))
+        let observation: any DesktopObservationServiceProtocol = targetChange
+            ? TargetChangeObservation(diagnostic: Self.targetDiagnostic, priorMutation: priorMutation)
+            : LateBlockerObservation(diagnostic: Self.diagnostic, priorMutation: priorMutation)
+        let server = CaptureReadinessPublicationTests.server(observation: observation)
         try await server.prepareScreenCaptureKitOwnershipForServing()
         #expect(server.hostCapabilities.contains(WinkBridgeHostCapability.screenCaptureKitProcessOwnership))
         let session = try await Self.session(
@@ -285,4 +417,21 @@ private struct OldErrorEnvelope: Codable {
     let actionFailureCauseDescription: String?
     let actionTargetReceipt: DesktopActionTargetReceipt?
     let actionSelectedLeafEvidence: [DesktopSelectedLeafEvidence]?
+}
+
+@MainActor
+private struct TargetChangeObservation: DesktopObservationServiceProtocol {
+    let diagnostic: DesktopObservationTargetChangeDiagnostic
+    var priorMutation = false
+
+    func observe(_: DesktopObservationRequest) async throws -> DesktopObservationResult {
+        if self.priorMutation {
+            throw DesktopActionFailure.indeterminate(
+                delivery: .init(mechanism: .capturePipeline, mode: .foreground),
+                evidence: .completionUnknown,
+                message: "fixture mutation failure")
+                .preservingDesktopObservationTargetChangeDiagnostic(self.diagnostic)
+        }
+        throw DesktopObservationError.targetChanged("fixture", diagnostic: self.diagnostic)
+    }
 }

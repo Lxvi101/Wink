@@ -801,6 +801,7 @@ public actor WinkBridgeClient {
         var capabilities: [String] = []
         if protocolVersion >= WinkBridgeConstants.attestedOperationReceiptVersion {
             capabilities.append(WinkBridgeClientCapability.screenCaptureKitOwnershipDiagnostics)
+            capabilities.append(WinkBridgeClientCapability.desktopObservationTargetChangeDiagnostics)
         }
         if protocolVersion >= WinkBridgeConstants.producerBoundSnapshotReferencesVersion {
             capabilities.append(WinkBridgeClientCapability.producerBoundSnapshotReferences)

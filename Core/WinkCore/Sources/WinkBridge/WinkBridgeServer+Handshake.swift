@@ -417,7 +417,9 @@ extension WinkBridgeServer {
                         setValueVerification: WinkBridgeNegotiatedSessionCapabilities.offersSetValueVerification(
                             clientCapabilities, negotiatedVersion: negotiated),
                         screenCaptureKitOwnershipDiagnostics: clientCapabilities.contains(
-                            WinkBridgeClientCapability.screenCaptureKitOwnershipDiagnostics)),
+                            WinkBridgeClientCapability.screenCaptureKitOwnershipDiagnostics),
+                        desktopObservationTargetChangeDiagnostics: clientCapabilities.contains(
+                            WinkBridgeClientCapability.desktopObservationTargetChangeDiagnostics)),
                     replacing: payload.replacingOperationSessionID)
                 self.clearReceiptlessNegotiation(peer: peer)
             } catch let error as WinkBridgeOperationReceiptError {

@@ -1251,6 +1251,7 @@ extension WinkBridgeClient {
             hint: "Observe the target before retrying this operation.",
             causeDescription: envelope.details)
             .preservingScreenCaptureKitDiagnostic(envelope.screenCaptureKitOwnershipDiagnostic)
+            .preservingDesktopObservationTargetChangeDiagnostic(envelope.desktopObservationTargetChangeDiagnostic)
     }
 }
 
