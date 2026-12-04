@@ -372,7 +372,10 @@ struct WinkBridgeCancellationTests {
             allowlistedTeams: [],
             allowlistedBundles: [],
             allowedOperations: [.desktopObservation, .permissionsStatus],
-            desktopMutationWatermarkStore: store)
+            desktopMutationWatermarkStore: store,
+            permissionStatusEvaluator: { _ in
+                PermissionsStatus(screenRecording: true, accessibility: false, postEvent: false)
+            })
         let host = WinkBridgeHost(
             socketPath: socketPath,
             server: server,
@@ -471,7 +474,10 @@ struct WinkBridgeCancellationTests {
             services: services,
             allowlistedTeams: [],
             allowlistedBundles: [],
-            allowedOperations: [.desktopObservation])
+            allowedOperations: [.desktopObservation],
+            permissionStatusEvaluator: { _ in
+                PermissionsStatus(screenRecording: true, accessibility: false, postEvent: false)
+            })
         let host = WinkBridgeHost(
             socketPath: socketPath,
             server: server,
@@ -523,7 +529,10 @@ struct WinkBridgeCancellationTests {
             services: services,
             allowlistedTeams: [],
             allowlistedBundles: [],
-            allowedOperations: [.desktopObservation])
+            allowedOperations: [.desktopObservation],
+            permissionStatusEvaluator: { _ in
+                PermissionsStatus(screenRecording: true, accessibility: false, postEvent: false)
+            })
         let host = WinkBridgeHost(
             socketPath: socketPath,
             server: server,
