@@ -24,7 +24,12 @@ final class ElementDetectionDeadline<T: Sendable>: @unchecked Sendable {
     }
 
     func waitForDeadline() async throws {
-        try await ContinuousClock().sleep(until: self.deadline)
+        // A runtime nanosecond timer can overflow and wake immediately for a remote deadline.
+        // Keep the original admission deadline and recheck the clock after each bounded wait.
+        let clock = ContinuousClock()
+        while clock.now < self.deadline {
+            try await clock.sleep(until: min(self.deadline, clock.now.advanced(by: .seconds(86_400))))
+        }
     }
 
     func install(_ continuation: CheckedContinuation<T, any Error>) {

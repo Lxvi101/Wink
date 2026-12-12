@@ -600,7 +600,13 @@ public final class ScrollService {
 
     private func sleepBetweenTicks(context: ScrollExecutionContext) async throws {
         if context.delay > 0 {
-            try await Task.sleep(for: .milliseconds(context.delay))
+            // Very large millisecond values can wrap in the runtime timer and send another tick.
+            var remaining = context.delay
+            while remaining > 0 {
+                let interval = min(remaining, 86_400_000)
+                try await Task.sleep(for: .milliseconds(interval))
+                remaining -= interval
+            }
         } else if context.smooth {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

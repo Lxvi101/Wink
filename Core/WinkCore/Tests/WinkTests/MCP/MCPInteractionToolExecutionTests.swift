@@ -874,9 +874,10 @@ extension MCPToolExecutionTests {
                 "coords": "200,200",
                 "snapshot": snapshotID,
                 variant: true,
+                "accept_dispatched": true,
             ]))
 
-            // Dispatched-but-unverified clicks succeed; the canonical metadata still demands observation.
+            // Opt-in preserves the canonical observation metadata.
             #expect(!response.isError)
             let call = try #require(await MainActor.run { automation.targetedClickCalls.first })
             #expect(call.clickType == clickType)

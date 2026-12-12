@@ -72,6 +72,9 @@ public struct ClickTool: MCPTool {
                     minimum: 0,
                     maximum: 60000,
                     default: 5000),
+                "accept_dispatched": SchemaBuilder.boolean(
+                    description: "Accept unverified dispatch. Observe the target before retrying.",
+                    default: false),
                 "double": SchemaBuilder.boolean(
                     description: "Optional. Double-click instead of single click.",
                     default: false),
@@ -167,10 +170,8 @@ public struct ClickTool: MCPTool {
             }
             actionTargetIdentity = actionResult.targetIdentity
             let outcome = actionResult.outcome
-            // A dispatched-but-unverified press (e.g. AXPress, which never reads back) is a successful
-            // delivery, not a failure: the response still carries state/retry_safety/escalation metadata,
-            // so clients observe before retrying instead of treating every accessibility click as an error.
-            if request.modifiers.isEmpty, outcome.map({ $0.state != .dispatchedUnverified }) ?? true {
+            let accepted = request.acceptDispatched && outcome?.state == .dispatchedUnverified
+            if request.modifiers.isEmpty, !accepted {
                 try DesktopActionFailure.requireConfirmedIfReported(
                     outcome,
                     operation: "Click")
@@ -975,8 +976,14 @@ private struct ClickRequest {
     let coordinateReference: String?
     let modifiers: [PointerModifier]
     let waitForMilliseconds: Int
+    let acceptDispatched: Bool
 
     init(arguments: ToolArguments) throws {
+        let acceptance = arguments.getValue(for: "accept_dispatched")
+        guard acceptance == nil || acceptance == .bool(true) || acceptance == .bool(false) else {
+            throw ClickToolError("accept_dispatched must be a boolean")
+        }
+        self.acceptDispatched = acceptance == .bool(true)
         let rawCoordinateSpace = Self.nonEmptyString(arguments.getString("coordinate_space"))
         let coordinateSpace = try rawCoordinateSpace.map { value in
             guard let space = CaptureCoordinateSpace(rawValue: value) else {
