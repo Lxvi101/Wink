@@ -95,7 +95,7 @@ final class MCPServer {
                 reply(id, [
                     "protocolVersion": version,
                     "capabilities": ["tools": ["listChanged": false]],
-                    "serverInfo": ["name": "wink-cua", "version": "0.2.0"],
+                    "serverInfo": ["name": "wink-cua", "version": "0.2.1"],
                     "instructions": Self.instructions,
                 ])
             case "ping":
