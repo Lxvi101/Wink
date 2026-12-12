@@ -8,15 +8,24 @@ struct InputTarget {
     let pid: pid_t
     let windowID: CGWindowID?
     let foreground: Bool
+    var observedFrame: CGRect?
+
+    func checkFocus() throws {
+        if self.foreground, NSWorkspace.shared.frontmostApplication?.processIdentifier != self.pid {
+            throw ToolError("Target app is not frontmost. Stopped input to avoid sending it to another app.")
+        }
+    }
 }
 
 enum InputError: Error, CustomStringConvertible {
     case unknownKey(String)
     case eventCreation
+    case unavailableRoute
 
     var description: String {
         switch self {
         case let .unknownKey(key): "unknown key '\(key)'"
+        case .unavailableRoute: "Cannot route background input to this window. Refresh get_app_state."
         case .eventCreation: "could not create a CGEvent"
         }
     }
@@ -33,11 +42,25 @@ enum Input {
         }
     }
 
-    private static func tagWindow(_ event: CGEvent, _ target: InputTarget) {
-        guard let id = target.windowID else { return }
-        // Window-under-pointer fields let Cocoa route an event to a window that is not frontmost.
-        if let under = CGEventField(rawValue: 91) { event.setIntegerValueField(under, value: Int64(id)) }
-        if let handler = CGEventField(rawValue: 92) { event.setIntegerValueField(handler, value: Int64(id)) }
+    // The signal dispatch source runs on another queue. Serialize it with mouse-down
+    // and drag updates so an interrupted gesture gets exactly one matching mouse-up.
+    private static let gestureLock = NSLock()
+    private static var pendingRelease: (PointerRoute, CGEvent)?
+
+    static func releasePointer() {
+        self.gestureLock.withLock {
+            if let (route, up) = self.pendingRelease {
+                self.pendingRelease = nil
+                route.post(up)
+            }
+        }
+    }
+
+    private static func begin(_ event: CGEvent, up: CGEvent, route: PointerRoute) {
+        self.gestureLock.withLock {
+            self.pendingRelease = (route, up)
+            route.post(event)
+        }
     }
 
     // MARK: Mouse
@@ -48,20 +71,19 @@ enum Input {
         case .center: (.otherMouseDown, .otherMouseUp)
         default: (.leftMouseDown, .leftMouseUp)
         }
-        if target.foreground {
-            CGWarpMouseCursorPosition(point)
-        }
+
         for n in 1...max(1, count) {
+            let route = try PointerRoute(target, at: point)
+            if target.foreground { CGWarpMouseCursorPosition(point) }
             guard let d = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: point, mouseButton: button),
                   let u = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: point, mouseButton: button)
             else { throw InputError.eventCreation }
             for e in [d, u] {
                 e.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-                tagWindow(e, target)
             }
-            post(d, target)
+            self.begin(d, up: u, route: route)
             usleep(8000)
-            post(u, target)
+            self.releasePointer()
             if n < count { usleep(25000) }
         }
     }
@@ -69,31 +91,35 @@ enum Input {
     static func drag(from: CGPoint, to: CGPoint, target: InputTarget, steps: Int = 16) throws {
         guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left)
         else { throw InputError.eventCreation }
-        tagWindow(down, target)
+        let route = try PointerRoute(target, at: from)
+        try PointerRoute.validate(to, in: route.frame, observed: nil)
+        guard let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
+                               mouseCursorPosition: from, mouseButton: .left) else { throw InputError.eventCreation }
         if target.foreground { CGWarpMouseCursorPosition(from) }
-        post(down, target)
+        self.begin(down, up: up, route: route)
+        defer { self.releasePointer() }
         usleep(30000)
         for i in 1...steps {
             let t = CGFloat(i) / CGFloat(steps)
             let p = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
             guard let move = CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left)
             else { throw InputError.eventCreation }
-            tagWindow(move, target)
-            post(move, target)
+            let current = try PointerRoute(target, at: p, moving: true)
+            self.gestureLock.withLock {
+                guard self.pendingRelease != nil else { return }
+                up.location = p
+                self.pendingRelease = (current, up)
+                current.post(move)
+            }
             usleep(8000)
         }
-        guard let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: to, mouseButton: .left)
-        else { throw InputError.eventCreation }
-        tagWindow(up, target)
-        post(up, target)
     }
 
     static func scroll(at point: CGPoint, dx: Int32, dy: Int32, target: InputTarget) throws {
         guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
         else { throw InputError.eventCreation }
         event.location = point
-        tagWindow(event, target)
-        post(event, target)
+        try PointerRoute(target, at: point).post(event)
     }
 
     // MARK: Keyboard
@@ -116,6 +142,7 @@ enum Input {
                 up.flags = []
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                try target.checkFocus()
                 post(down, target)
                 post(up, target)
                 usleep(2000)
@@ -162,6 +189,7 @@ enum Input {
         else { throw InputError.eventCreation }
         down.flags = flags
         up.flags = flags
+        try target.checkFocus()
         post(down, target)
         usleep(4000)
         post(up, target)

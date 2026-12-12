@@ -121,11 +121,11 @@ final class SessionEvents: @unchecked Sendable {
 
     /// Ends the session when the client kills the server instead of closing stdin.
     func endOnTermination() {
-        guard enabled else { return }
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .global())
             source.setEventHandler { [weak self] in
+                Input.releasePointer()
                 self?.end(reason: "exit")
                 exit(0)
             }

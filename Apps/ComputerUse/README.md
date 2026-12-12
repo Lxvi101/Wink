@@ -64,6 +64,11 @@ type_text / press_key / scroll / … → same: every action returns the settled 
   window key *inside that app* (the front app and window order are unchanged). Scrolling moves the
   scroll bar through accessibility. Pass `foreground=true` to activate the app and use real HID input
   for apps that ignore background input.
+- **Check the result.** A dispatch receipt only means Wink sent the events. Inspect the diff or a
+  fresh screenshot before retrying. For a moved window, refresh the screenshot. For a separate
+  sheet or popup, select its window or use an accessibility action.
+- When a name matches multiple processes, use the PID from `list_apps`. Foreground input stops
+  when Wink cannot confirm the target process is frontmost.
 - `app` accepts a display name, bundle id or pid. Apps that aren't running are launched in the background.
 
 | Tool | Purpose |
@@ -72,7 +77,7 @@ type_text / press_key / scroll / … → same: every action returns the settled 
 | `get_app_state` | Tree of the focused (or `window=`) window plus menu bar, and a JPEG screenshot; a diff on repeat calls |
 | `click` | `element_index`, or `x`/`y` in screenshot pixels; `mouse_button`, `click_count` |
 | `type_text` | Unicode typing into the focused element or `element_index` |
-| `paste` | Clipboard insert for long text; the clipboard is restored |
+| `paste` | Best-effort clipboard restoration after `restore_delay_ms` (250–5000, default 250). Newer clipboard content is preserved. |
 | `press_key` | Chords: `cmd+s`, `shift+Tab`, `Return`, `KP_Enter`; space-separate several |
 | `set_value` | Direct AX value for fields, sliders, steppers |
 | `perform_action` | Secondary AX actions listed on an element (`ShowMenu`, `Raise`, `Increment`, …) |

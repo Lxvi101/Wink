@@ -16,6 +16,7 @@ struct ToolOutput {
 /// for as long as it exists; diffs therefore only ever mention elements that actually changed.
 final class AppSession {
     let pid: pid_t
+    let process: NSRunningApplication
     let name: String
     let bundleID: String?
     let app: AXUIElement
@@ -30,6 +31,7 @@ final class AppSession {
     var shotScale: CGFloat = 1
 
     init(app running: NSRunningApplication) {
+        process = running
         pid = running.processIdentifier
         name = running.localizedName ?? running.bundleIdentifier ?? "pid \(running.processIdentifier)"
         bundleID = running.bundleIdentifier
@@ -54,9 +56,17 @@ final class Engine {
         let apps = runningApps()
         if let pid = Int32(q), let hit = apps.first(where: { $0.processIdentifier == pid }) { return hit }
         let lower = q.lowercased()
-        if let hit = apps.first(where: { $0.bundleIdentifier?.lowercased() == lower })
-            ?? apps.first(where: { $0.localizedName?.lowercased() == lower })
-            ?? apps.first(where: { $0.activationPolicy == .regular && ($0.localizedName?.lowercased().hasPrefix(lower) ?? false) }) {
+        guard !lower.isEmpty else { throw ToolError("Specify an app name, bundle ID or PID.") }
+        let matches = [
+            apps.filter { $0.bundleIdentifier?.lowercased() == lower },
+            apps.filter { $0.localizedName?.lowercased() == lower },
+            apps.filter { $0.activationPolicy == .regular && ($0.localizedName?.lowercased().hasPrefix(lower) ?? false) },
+        ]
+        if let group = matches.first(where: { !$0.isEmpty }), let hit = group.first {
+            guard group.count == 1 else {
+                let pids = group.map { String($0.processIdentifier) }.joined(separator: ", ")
+                throw ToolError("Multiple apps match '\(query)'. Specify a PID from: \(pids).")
+            }
             return hit
         }
         guard launch, let url = applicationURL(for: q) else {
@@ -106,7 +116,7 @@ final class Engine {
     private func session(for query: String, launch: Bool = true) throws -> AppSession {
         try Self.requireAccessibility()
         let running = try resolve(query, launch: launch)
-        if let existing = sessions[running.processIdentifier] { return existing }
+        if let existing = sessions[running.processIdentifier], !existing.process.isTerminated { return existing }
         let created = AppSession(app: running)
         sessions[running.processIdentifier] = created
         return created
@@ -171,11 +181,11 @@ final class Engine {
         }
         let windows = AX.elements(s.app, kAXWindowsAttribute).filter(isWindow)
         if let selector, !selector.isEmpty {
-            if let n = Int(selector), n >= 0, n < windows.count { return windows[n] }
-            let lower = selector.lowercased()
-            if let hit = windows.first(where: { (AX.string(AX.attribute($0, kAXTitleAttribute)) ?? "").lowercased().contains(lower) }) {
-                return hit
+            if let n = Int(selector) { return windows.indices.contains(n) ? windows[n] : nil }
+            let matches = windows.filter {
+                (AX.string(AX.attribute($0, kAXTitleAttribute)) ?? "").localizedCaseInsensitiveContains(selector)
             }
+            return matches.count == 1 ? matches.first : nil
         }
         return [AX.element(s.app, kAXFocusedWindowAttribute), AX.element(s.app, kAXMainWindowAttribute)]
             .compactMap { $0 }.first(where: isWindow) ?? windows.first
@@ -212,6 +222,7 @@ final class Engine {
             byIndex[index] = nodes[i]
             keyToIndex[nodes[i].key] = index
         }
+        if windowChanged || s.snapshot?.windowFrame != snap.windowFrame { s.shotOrigin = nil }
         let previous = s.snapshot
         s.keyToIndex = keyToIndex
         s.byIndex = byIndex
@@ -258,7 +269,7 @@ final class Engine {
                 changes.append("- removed: " + (ids.count > 40 ? ids.prefix(40).joined(separator: ",") + ",… (\(ids.count))" : ids.joined(separator: ",")))
             }
             if changes.isEmpty {
-                return header + "\nNo UI changes since the last state; all indices still valid." + footer
+                return header + "\nNo accessibility changes since the last state. All indices still valid." + footer
             }
             if changes.count < max(12, nodes.count / 2) {
                 return header + "\nChanges since last state (~ changed, + added, - removed; other indices unchanged):\n"
@@ -269,6 +280,7 @@ final class Engine {
     }
 
     private func screenshot(_ s: AppSession, window: AXUIElement?, maxDimension: CGFloat) -> (Data?, String) {
+        s.shotOrigin = nil
         guard let window, let id = AX.windowID(window) else { return (nil, "\nScreenshot: unavailable (no window).") }
         do {
             let shot = try capturer.capture(windowID: id, maxDimension: maxDimension, quality: 0.72)
@@ -294,7 +306,7 @@ final class Engine {
             throw ToolError("the screen is locked, so app UI is not accessible. Unlock the Mac (or keep it unlocked) and retry.")
         }
         let s = try session(for: try args.string("app"))
-        if let w = args["window"] { s.windowSelector = "\(w)" }
+        s.windowSelector = args["window"].map { "\($0)" }
         var opts = treeOptions
         if let n = args.int("max_nodes") { opts.maxNodes = max(50, min(n, 20000)) }
         if let n = args.int("max_value_length") { opts.maxValueLength = max(20, n) }
@@ -304,6 +316,11 @@ final class Engine {
         defer { treeOptions = saved }
         let started = Date()
         let (snap, window) = walk(s)
+        if let selector = s.windowSelector, !selector.isEmpty, window == nil {
+            s.snapshot = nil
+            s.shotOrigin = nil
+            throw ToolError("Window selector did not match exactly one window. Use a unique title or index.")
+        }
         // Reading the window: the cursor stays put, so watchers learn where the window is instead.
         SessionEvents.shared.focus(window: snap.windowFrame.map { CGPoint(x: $0.midX, y: $0.midY) }, app: s)
         var text = render(s, snap, window: window, full: args.bool("full") ?? false)
@@ -341,14 +358,29 @@ final class Engine {
         return CGPoint(x: origin.x + x / s.shotScale, y: origin.y + y / s.shotScale)
     }
 
-    private func target(_ s: AppSession, _ args: [String: Any]) -> InputTarget {
-        let fg = args.bool("foreground") ?? false
-        if fg {
-            NSRunningApplication(processIdentifier: s.pid)?.activate()
-        } else if let window = s.windowID {
-            KeyWindow.makeKey(pid: s.pid, windowID: window)
+    private func target(_ s: AppSession, _ args: [String: Any]) throws -> InputTarget {
+        let input = InputTarget(pid: s.pid, windowID: s.windowID,
+                                foreground: args.bool("foreground") ?? false,
+                                observedFrame: s.snapshot?.windowFrame)
+        if input.foreground {
+            guard let app = NSRunningApplication(processIdentifier: s.pid) else {
+                throw ToolError("The target application has exited.")
+            }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier != s.pid {
+                app.activate()
+                for attempt in 0..<50 {
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == s.pid { break }
+                    if attempt == 25 {
+                        AXUIElementSetAttributeValue(s.app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                    }
+                    usleep(20_000)
+                }
+            }
+            try input.checkFocus()
+        } else if let window = s.windowID, !KeyWindow.makeKey(pid: s.pid, windowID: window) {
+            throw ToolError("Could not activate the selected background window. Refresh get_app_state.")
         }
-        return InputTarget(pid: s.pid, windowID: s.windowID, foreground: fg)
+        return input
     }
 
     private func showCursor(_ point: CGPoint, _ s: AppSession, _ effect: GhostCursor.Effect) {
@@ -364,7 +396,12 @@ final class Engine {
         let actMs = Int(Date().timeIntervalSince(started) * 1000)
         guard args.bool("observe") ?? true else { return ToolOutput(text: "\(summary) (\(actMs) ms)") }
         let (snap, window) = settledWalk(s)
+        let unchanged = s.windowID == snap.windowID && s.snapshot?.signature == snap.signature
+            && s.snapshot?.focusedSummary == snap.focusedSummary
         var text = "\(summary) (\(actMs) ms)\n\n" + render(s, snap, window: window, full: false)
+        if unchanged {
+            text += "\nEffect unverified. Inspect the target before retrying."
+        }
         var image: Data?
         if args.bool("screenshot") ?? false {
             let (data, note) = screenshot(s, window: window, maxDimension: CGFloat(args.int("max_image_size") ?? 1400))
@@ -384,25 +421,25 @@ final class Engine {
         }
         let count = max(1, min(args.int("click_count") ?? 1, 3))
         let effect: GhostCursor.Effect = button == .right ? .rightClick : (count > 1 ? .doubleClick : .click)
-        let input = target(s, args)
+        let input = try target(s, args)
         return try act(s, args) {
             if let n = try node(s, args) {
                 let point = try? center(n)
                 if let point { showCursor(point, s, effect) }
                 if button == .left, count == 1, !input.foreground, n.actions.contains("AXPress") {
                     let err = AXUIElementPerformAction(n.element, kAXPressAction as CFString)
-                    if err == .success { return "Clicked [\(n.index)] \(n.content) via accessibility press." }
+                    if err == .success { return "Dispatched click to [\(n.index)] \(n.content) via accessibility press." }
                 }
                 if button == .right, !input.foreground, n.actions.contains("AXShowMenu"),
                    AXUIElementPerformAction(n.element, kAXShowMenuAction as CFString) == .success {
-                    return "Opened the context menu of [\(n.index)] \(n.content)."
+                    return "Requested the context menu of [\(n.index)] \(n.content)."
                 }
                 if ["AXTextField", "AXTextArea", "AXComboBox"].contains(n.role) {
                     AXUIElementSetAttributeValue(n.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 }
                 guard let point else { throw ToolError("element \(n.index) has no frame and no press action.") }
                 try Input.click(at: point, button: button, count: count, target: input)
-                return "Clicked [\(n.index)] \(n.content) at \(Int(point.x)),\(Int(point.y)) with \(button == .left ? "left" : button == .right ? "right" : "middle") button x\(count)."
+                return "Dispatched click to [\(n.index)] \(n.content) at \(Int(point.x)),\(Int(point.y)) with \(button == .left ? "left" : button == .right ? "right" : "middle") button x\(count)."
             }
             guard let x = args.double("x"), let y = args.double("y") else {
                 throw ToolError("pass element_index, or x and y in screenshot pixels.")
@@ -410,36 +447,38 @@ final class Engine {
             let point = try screenPoint(s, x: x, y: y)
             showCursor(point, s, effect)
             try Input.click(at: point, button: button, count: count, target: input)
-            return "Clicked at screenshot (\(Int(x)),\(Int(y))) = screen \(Int(point.x)),\(Int(point.y))."
+            return "Dispatched click at screenshot (\(Int(x)),\(Int(y))) = screen \(Int(point.x)),\(Int(point.y))."
         }
     }
 
     func typeText(_ args: [String: Any]) throws -> ToolOutput {
         let s = try observedSession(try args.string("app"))
         let text = try args.string("text")
-        let input = target(s, args)
+        let input = try target(s, args)
         return try act(s, args) {
             if let n = try node(s, args) {
-                AXUIElementSetAttributeValue(n.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                guard AXUIElementSetAttributeValue(n.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+                    throw ToolError("Could not focus the requested element. No text sent.")
+                }
                 if let p = try? center(n) { showCursor(p, s, .type) }
             } else if let focused = AX.element(s.app, kAXFocusedUIElementAttribute), let f = AX.frame(focused) {
                 showCursor(CGPoint(x: f.midX, y: f.midY), s, .type)
             }
             try Input.type(text, target: input)
-            return "Typed \(text.count) characters."
+            return "Sent \(text.count) characters."
         }
     }
 
     func pressKey(_ args: [String: Any]) throws -> ToolOutput {
         let s = try observedSession(try args.string("app"))
         let key = try args.string("key")
-        let input = target(s, args)
+        let input = try target(s, args)
         return try act(s, args) {
             for chord in key.split(separator: " ").map(String.init) where !chord.isEmpty {
                 try Input.press(chord, target: input)
                 usleep(15_000)
             }
-            return "Pressed \(key)."
+            return "Sent key chord \(key)."
         }
     }
 
@@ -476,7 +515,8 @@ final class Engine {
         let s = try observedSession(try args.string("app"))
         let direction = (args["direction"] as? String ?? "down").lowercased()
         let pages = args.double("pages") ?? 1
-        let input = target(s, args)
+        guard pages.isFinite, pages > 0, pages <= 100 else { throw ToolError("pages must be greater than 0 and at most 100.") }
+        let input = try target(s, args)
         return try act(s, args) {
             var point: CGPoint
             var height: CGFloat = 400
@@ -512,7 +552,7 @@ final class Engine {
                 }
                 usleep(12_000)
             }
-            return "Scrolled \(direction) \(pages) page(s) with wheel events."
+            return "Sent wheel events \(direction) for \(pages) page(s)."
         }
     }
 
@@ -566,7 +606,7 @@ final class Engine {
 
     func drag(_ args: [String: Any]) throws -> ToolOutput {
         let s = try observedSession(try args.string("app"))
-        let input = target(s, args)
+        let input = try target(s, args)
         return try act(s, args) {
             let from: CGPoint, to: CGPoint
             if let a = try node(s, args, key: "from_index") { from = try center(a) } else {
@@ -579,32 +619,44 @@ final class Engine {
             }
             showCursor(from, s, .drag(to: to))
             try Input.drag(from: from, to: to, target: input)
-            return "Dragged from \(Int(from.x)),\(Int(from.y)) to \(Int(to.x)),\(Int(to.y))."
+            return "Dispatched drag from \(Int(from.x)),\(Int(from.y)) to \(Int(to.x)),\(Int(to.y))."
         }
     }
 
     func paste(_ args: [String: Any]) throws -> ToolOutput {
         let s = try observedSession(try args.string("app"))
         let text = try args.string("text")
-        let input = target(s, args)
+        let input = try target(s, args)
         return try act(s, args) {
             if let n = try node(s, args) {
-                AXUIElementSetAttributeValue(n.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                guard AXUIElementSetAttributeValue(n.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+                    throw ToolError("Could not focus the requested element. No text sent.")
+                }
                 if let p = try? center(n) { showCursor(p, s, .type) }
             }
+            let delay = args.int("restore_delay_ms") ?? 250
+            guard (250...5000).contains(delay) else { throw ToolError("restore_delay_ms must be 250 to 5000.") }
             let board = NSPasteboard.general
+            let original = board.changeCount
             let saved = board.pasteboardItems?.map { item -> NSPasteboardItem in
                 let copy = NSPasteboardItem()
                 for type in item.types { if let d = item.data(forType: type) { copy.setData(d, forType: type) } }
                 return copy
             } ?? []
+            guard board.changeCount == original else { throw ToolError("Clipboard changed while reading it.") }
             board.clearContents()
-            board.setString(text, forType: .string)
+            let written = board.setString(text, forType: .string)
+            let owned = board.changeCount
+            defer {
+                if board.changeCount == owned {
+                    board.clearContents()
+                    if !saved.isEmpty { board.writeObjects(saved) }
+                }
+            }
+            guard written else { throw ToolError("Could not write the clipboard.") }
             try Input.press("cmd+v", target: input)
-            usleep(180_000)
-            board.clearContents()
-            if !saved.isEmpty { board.writeObjects(saved) }
-            return "Pasted \(text.count) characters (clipboard restored)."
+            usleep(UInt32(delay * 1000))
+            return "Sent paste for \(text.count) characters. Clipboard restoration is best effort."
         }
     }
 }

@@ -9,7 +9,7 @@ final class MCPServer {
     static let instructions = """
     Wink Computer Use: drive any macOS app in the background without taking over the user's mouse or keyboard.
     Loop: get_app_state(app) -> act with element indices -> read the diff returned by the action.
-    - Every action returns the settled UI diff (pass observe=false to skip). You rarely need to call get_app_state again.
+    - Every action returns the settled UI diff (pass observe=false to skip). Dispatch does not prove the app acted. Inspect the result before retrying.
     - Element indices are stable while an element exists; unchanged elements keep their numbers across diffs.
     - Prefer element_index over x/y. x/y are pixels in the latest screenshot of that app.
     - type_text types into the focused element (pass element_index to focus a field first); paste is faster for long text.
@@ -52,8 +52,9 @@ final class MCPServer {
             ["name": "type_text", "description": "Type text into the focused element, or into element_index after focusing it.",
              "inputSchema": schema(["app": app, "text": ["type": "string"], "element_index": idx, "foreground": fg,
                                     "observe": observe, "screenshot": shot], ["app", "text"])],
-            ["name": "paste", "description": "Insert text via the clipboard (restored afterwards). Best for long text.",
+            ["name": "paste", "description": "Send paste with best-effort clipboard restoration. Best for long text.",
              "inputSchema": schema(["app": app, "text": ["type": "string"], "element_index": idx, "foreground": fg,
+                                    "restore_delay_ms": ["type": "integer", "minimum": 250, "maximum": 5000, "default": 250],
                                     "observe": observe, "screenshot": shot], ["app", "text"])],
             ["name": "press_key", "description": "Press key chords, e.g. \"cmd+s\", \"Return\", \"shift+Tab\", \"cmd+a Delete\".",
              "inputSchema": schema(["app": app, "key": ["type": "string"], "foreground": fg, "observe": observe,

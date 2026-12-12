@@ -19,6 +19,7 @@ let package = Package(
                 .linkedFramework("QuartzCore"),
             ]
         ),
+        .testTarget(name: "WinkCUATests", dependencies: ["WinkCUA"]),
     ],
     swiftLanguageModes: [.v5]
 )
