@@ -408,8 +408,8 @@ struct CaptureActionProcessRunnerTests {
         for character in ["é", "€", "🙂"] {
             let copies = (65536 - prefixBytes) / character.utf8.count
             let expected = prefix + String(repeating: character, count: copies)
-            let script = "binmode STDOUT; binmode STDERR; my $s = pack('C*', " +
-                character.utf8.map(String.init).joined(separator: ",") + "); " +
+            let bytes = character.utf8.map { String($0) }.joined(separator: ",")
+            let script = "binmode STDOUT; binmode STDERR; my $s = pack('C*', \(bytes)); " +
                 "print STDOUT '\(prefix)', $s x \(copies + 2); " +
                 "print STDERR '\(prefix)', $s x \(copies + 2);"
             let result = try await CaptureActionProcessRunner.run(

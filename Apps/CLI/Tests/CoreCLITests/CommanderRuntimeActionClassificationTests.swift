@@ -8,7 +8,7 @@ struct CommanderRuntimeActionClassificationTests {
         let descriptors = CommanderRegistryBuilder.buildDescriptors()
         for (path, descriptor) in Self.leafDescriptors(descriptors) {
             let expected = (descriptor.type.init() as? any ActionOutputFormattable)?.defaultEffect != nil
-            for arguments in [
+            let invocations: [[String]] = [
                 ["/tmp/wink-before"] + path,
                 ["pb"] + path,
                 ["wink-4.9"] + path + ["--json"],
@@ -16,7 +16,8 @@ struct CommanderRuntimeActionClassificationTests {
                 ["/usr/local/bin/wink"] + path,
                 ["/tmp/wink"] + path + ["--json"],
                 ["wink"] + path + ["--", "--json"],
-            ] {
+            ]
+            for arguments in invocations {
                 let actual = CommanderRuntimeRouter.isActionInvocation(argv: arguments)
                 #expect(
                     actual == expected,

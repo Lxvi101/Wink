@@ -13,12 +13,15 @@ struct AgentDryRunRuntimeTests {
         for transport in [[], ["--no-remote"], ["--bridge-socket", "/synthetic/unavailable.sock"]] {
             for json in [false, true] {
                 let probe = RuntimeProbe()
+                let base = ["wink"] + command + [
+                    "  Inspect the synthetic Playground window  ", "--dry-run", "--no-cache",
+                    "--max-steps", "1", "--no-desktop-context",
+                ]
+                let flags = (foreground ? ["--allow-foreground"] : []) + (json ? ["--json"] : [])
+                let arguments = base + transport + flags
                 let output = try await captureStandardOutputText {
                     try await CommanderRuntimeExecutor.resolveAndRun(
-                        arguments: ["wink"] + command + [
-                            "  Inspect the synthetic Playground window  ", "--dry-run", "--no-cache",
-                            "--max-steps", "1", "--no-desktop-context",
-                        ] + transport + (foreground ? ["--allow-foreground"] : []) + (json ? ["--json"] : []),
+                        arguments: arguments,
                         runtimeFactory: probe.factory
                     )
                 }
